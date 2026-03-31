@@ -1,0 +1,136 @@
+# ============================================================
+# HealHub Community Feed — Setup Guide
+# ============================================================
+
+## What you're adding
+A full Reddit-like community feed integrated into your existing HealHub app.
+Auth: your existing Firebase — users must be logged in to access.
+Database: Supabase (free tier is plenty for 3000 users).
+
+---
+
+## Step 1 — Install Supabase client
+
+```bash
+npm install @supabase/supabase-js
+```
+
+---
+
+## Step 2 — Create Supabase project
+
+1. Go to https://supabase.com → New Project
+2. Name it "healhub-community"
+3. Note down your Project URL and anon public key from:
+   Settings → API → Project URL + anon/public key
+
+---
+
+## Step 3 — Add environment variables
+
+Create or update your `.env` file in the project root:
+
+```
+REACT_APP_SUPABASE_URL=https://your-project-id.supabase.co
+REACT_APP_SUPABASE_ANON_KEY=your-anon-key-here
+```
+
+---
+
+## Step 4 — Run the SQL schema
+
+1. Open your Supabase project dashboard
+2. Go to SQL Editor → New Query
+3. Paste the entire contents of `supabase_schema.sql`
+4. Click Run
+
+This creates all tables, triggers, and RLS policies.
+
+---
+
+## Step 5 — Add the files to your project
+
+Copy these files into your existing React project:
+
+```
+src/supabase.js                           ← Supabase client
+src/hooks/useFeedUser.js                  ← Firebase ↔ Supabase sync
+src/utils/moderation.js                   ← Content filter + helpers
+src/pages/CommunityFeed.jsx               ← Main feed page
+src/components/UsernameSetup.jsx          ← First-time username picker
+src/components/PostComposer.jsx           ← Post creation form
+src/components/PostCard.jsx               ← Individual post
+src/components/CommentSection.jsx         ← Comments + realtime
+src/components/NotificationBell.jsx       ← Notification dropdown
+src/components/UserProfilePanel.jsx       ← User profile modal
+src/components/AdminPanel.jsx             ← Admin moderation panel
+```
+
+---
+
+## Step 6 — Update your App.jsx route
+
+Replace your existing `/community` route in App.jsx:
+
+```jsx
+import CommunityFeed from './pages/CommunityFeed';
+
+// In your Routes:
+<Route path="/community" element={user ? <CommunityFeed /> : <Navigate to="/" />} />
+```
+
+---
+
+## Step 7 — Make yourself admin (optional)
+
+Run this in Supabase SQL Editor after you've visited /community
+and set your username:
+
+```sql
+UPDATE feed_users SET is_admin = TRUE WHERE username = 'your_username_here';
+```
+
+---
+
+## Features included
+
+| Feature | Status |
+|---|---|
+| Text posts with 500 char cap | ✅ |
+| 6 post flairs (Discussion, Question, Rant, Idea, Support, Victory) | ✅ |
+| Upvote / Downvote posts | ✅ |
+| Upvote comments | ✅ |
+| Comments with realtime updates | ✅ |
+| Delete own posts & comments | ✅ |
+| Report posts (4 reasons) | ✅ |
+| Auto-delete at 10 reports (DB trigger) | ✅ |
+| Obscenity/explicit content filter | ✅ |
+| @mention support with notifications | ✅ |
+| Follow / Unfollow users | ✅ |
+| Following feed tab | ✅ |
+| My Posts tab | ✅ |
+| Bookmarks/Save posts | ✅ |
+| Notification bell (realtime) | ✅ |
+| User profile modal with stats | ✅ |
+| Suggested users sidebar | ✅ |
+| Trending tags sidebar | ✅ |
+| Hot / New / Top sorting | ✅ |
+| Search posts by keyword | ✅ |
+| Filter by tag/flair | ✅ |
+| Username display on posts | ✅ |
+| Admin panel (hide/delete/ban) | ✅ |
+| User banning | ✅ |
+| Dark/Light/Zen theme support | ✅ |
+| Interest-based feed (following feed) | ✅ |
+| Matches existing HealHub design | ✅ |
+
+---
+
+## Supabase free tier limits (for 3000 users)
+
+- 500MB database storage (you'll use ~50MB for 3000 users)
+- 2GB bandwidth/month (fine for text-only)
+- 50,000 monthly active users (way more than you need)
+- Realtime: included
+
+You're well within free limits. ✅

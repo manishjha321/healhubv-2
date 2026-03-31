@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="icon" href="%PUBLIC_URL%/favicon.ico" />
+
+    <!-- PWA viewport — covers notch, disables zoom for app-like feel -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+
+    <!-- Theme color (matches brand) -->
+    <meta name="theme-color" content="#5A6993" />
+    <meta name="theme-color" content="#151820" media="(prefers-color-scheme: dark)" />
+
+    <!-- App description -->
+    <meta name="description" content="HealHub — Mental wellness companion. Mood tracking, AI support, journaling, breathing exercises, and community." />
+
+    <!-- Apple PWA meta tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="HealHub" />
+    <link rel="apple-touch-icon" href="%PUBLIC_URL%/logo192.png" />
+
+    <!-- Microsoft tile -->
+    <meta name="msapplication-TileColor" content="#5A6993" />
+
+    <!-- Manifest -->
+    <link rel="manifest" href="%PUBLIC_URL%/manifest.json" />
+
+    <!-- Preconnect to font servers -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="preconnect" href="https://fonts.cdnfonts.com" />
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+    <title>HealHub — Your Space to Heal</title>
+  </head>
+  <!-- Razorpay checkout (used by mentor booking) -->
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <body>
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root"></div>
+  </body>
+</html>
