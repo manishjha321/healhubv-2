@@ -174,7 +174,7 @@ export default function ProfileSetupPage() {
         { merge: true }
       );
 
-      navigate("/dashboard");
+      navigate("/onboarding");
     } catch (err) {
       console.error(err);
       setError("Failed to save profile. Please try again.");
