@@ -1033,51 +1033,6 @@ app.get('/api/usage', requireAuth, async (req, res) => {
 // STEP 4: Uncomment routes below
 // STEP 5: Replace navigate('/pricing') in frontend with Razorpay checkout
 
- const Razorpay = require('razorpay');
- const crypto   = require('crypto');
- const razorpay = new Razorpay({
-   key_id    : process.env.RAZORPAY_KEY_ID,
-   key_secret: process.env.RAZORPAY_KEY_SECRET,
- });
-
-// ── CREATE ORDER ──────────────────────────────────────────────────────────
- app.post('/api/payment/create-order', requireAuth, async (req, res) => {
-   try {
-    const order = await razorpay.orders.create({
-      amount  : 3500,           // ₹35 in paise
-       currency: 'INR',
-       receipt : `rcpt_${req.user.uid}_${Date.now()}`,
-       notes   : { uid: req.user.uid, plan: 'plus_monthly' },
-     });
-     return res.json({ orderId: order.id, amount: order.amount, currency: order.currency });
-   } catch {
-    return res.status(500).json({ error: 'Failed to create order.' });
-   }
-});
-
-// ── VERIFY PAYMENT ────────────────────────────────────────────────────────
- app.post('/api/payment/verify', requireAuth, async (req, res) => {
-   const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-  const sig = crypto.createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
-     .update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
-  if (sig !== razorpay_signature) {
-    return res.status(400).json({ success: false, error: 'Signature mismatch.' });
-   }
-   const paidUntil = await grantPaidAccess(req.user.uid, razorpay_payment_id);
-   await db.collection('payments').add({
-    uid: req.user.uid, orderId: razorpay_order_id,
-     paymentId: razorpay_payment_id, amount: 3500, currency: 'INR',
-     status: 'success', createdAt: admin.firestore.FieldValue.serverTimestamp(),
-   });
-  return res.json({ success: true, paidUntil, message: 'Welcome to HealHub Plus! 💚' });
- });
-
-//── WEBHOOK (cancellation / subscription failure) ─────────────────────────
-app.post('/api/payment/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
-   const uid = req.body?.payload?.subscription?.entity?.notes?.uid;
-   if (uid) await revokePaidAccess(uid);
-   res.json({ received: true });
-});
 //═══════════════════════════════════════════════════════════════════════════
 
 // ─── OTP Rate Limiter — Firestore-backed ─────────────────────────────────
@@ -1127,7 +1082,7 @@ const buildEmailHTML = (otp) => `<!DOCTYPE html><html><head><style>body{margin:0
 
 async function sendOTPEmail(email, otp) {
   const html = buildEmailHTML(otp); const subject = 'Your HealHub verification code';
-  try { await resend.emails.send({ from: 'HealHub <onboarding@resend.dev>', to: email, subject, html }); return { success: true, method: 'resend' }; } catch (e) { console.warn('Resend failed:', e.message); }
+  try { await resend.emails.send({ from: 'HealHub <noreply@healhub.space>', to: email, subject, html }); return { success: true, method: 'resend' }; } catch (e) { console.warn('Resend failed:', e.message); }
   try { await sendViaBrevo(email, subject, html); return { success: true, method: 'brevo' }; } catch (e) { console.warn('Brevo failed:', e.message); }
   try {
     try { await admin.auth().getUserByEmail(email); } catch { await admin.auth().createUser({ email, emailVerified: false }); }
