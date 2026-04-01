@@ -1072,7 +1072,7 @@ const clearAttempts = async (email) => {
 async function sendViaBrevo(email, subject, html) {
   const r = await fetch('https://api.brevo.com/v3/smtp/email', {
     method: 'POST', headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sender: { name: 'HealHub', email: 'noreply@healhub.in' }, to: [{ email }], subject, htmlContent: html }),
+    body: JSON.stringify({ sender: { name: 'HealHub', email: 'noreply@healhub.space' }, to: [{ email }], subject, htmlContent: html }),
   });
   if (!r.ok) throw new Error(`Brevo: ${r.status}`);
 }
