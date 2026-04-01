@@ -35,13 +35,24 @@ const WelcomePrompt = () => {
         <p style={{ marginTop: "1rem", fontStyle: "italic", color: "#555" }}>
           This will only take a few moments — and it helps us support you better.
         </p>
-
-        <button
+         <button
           className="get-started-btn"
           onClick={handleGetStarted}
           aria-label="Begin profile setup"
+          style={{
+            padding: '14px 40px',
+            background: '#c95b3d',
+            color: '#fff',
+            border: 'none',
+            borderRadius: '12px',
+            fontSize: '1rem',
+            fontWeight: 700,
+            cursor: 'pointer',
+            marginTop: '1rem',
+            width: '100%',
+          }}
         >
-          Get Started
+          Get Started →
         </button>
       </div>
     </div>
