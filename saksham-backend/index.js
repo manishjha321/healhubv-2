@@ -82,7 +82,9 @@ const logger = {
   },
 };
 
+//const { Resend }     = require('resend');
 const { Resend }     = require('resend');
+const nodemailer     = require('nodemailer');
 const admin          = require('firebase-admin');
 //const serviceAccount = require('./serviceAccountKey.json');
 const serviceAccount = process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON
@@ -1068,30 +1070,48 @@ const recordBadAttempt = async (email) => {
 const clearAttempts = async (email) => {
   try { await db.collection('otpRateLimit').doc(email).delete(); } catch { /* silent */ }
 };
-
-async function sendViaBrevo(email, subject, html) {
-  const r = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST', headers: { 'api-key': process.env.BREVO_API_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sender: { name: 'HealHub', email: 'noreply@healhub.space' }, to: [{ email }], subject, htmlContent: html }),
-  });
-  if (!r.ok) throw new Error(`Brevo: ${r.status}`);
-}
+const brevoTransport = nodemailer.createTransport({
+  host: process.env.BREVO_SMTP_HOST,
+  port: Number(process.env.BREVO_SMTP_PORT) || 587,
+  secure: false,
+  auth: {
+    user: process.env.BREVO_SMTP_USER,
+    pass: process.env.BREVO_SMTP_PASS,
+  },
+});
 
 const generateOTP    = () => Math.floor(100000 + Math.random() * 900000).toString();
-const buildEmailHTML = (otp) => `<!DOCTYPE html><html><head><style>body{margin:0;padding:0;background:#f5f3f0;font-family:Arial,sans-serif}.wrap{max-width:480px;margin:40px auto;background:#fff;border-radius:16px;border:1px solid #e2ddd8;overflow:hidden}.header{background:#c95b3d;padding:32px 40px;text-align:center}.header h1{color:#fff;margin:0;font-size:1.5rem}.body{padding:36px 40px}.otp-box{background:#fef2ee;border:2px dashed #c95b3d;border-radius:12px;text-align:center;padding:22px;margin:24px 0}.code{font-size:2.6rem;font-weight:700;color:#c95b3d;letter-spacing:.18em;font-family:monospace}.footer{background:#faf8f5;padding:20px 40px;text-align:center;font-size:.75rem;color:#9c9590}</style></head><body><div class="wrap"><div class="header"><h1>💖 HealHub</h1></div><div class="body"><p>Hi there 👋,</p><p>Your verification code (expires in 5 minutes):</p><div class="otp-box"><div class="code">${otp}</div></div><p>With care,<br/><strong>The HealHub Team 💚</strong></p></div><div class="footer">© ${new Date().getFullYear()} HealHub</div></div></body></html>`;
+const buildEmailHTML = (otp) => `<!DOCTYPE html><html><head><style>body{margin:0;padding:0;background:#f5f3f0;font-family:Arial,sans-serif}.wrap{max-width:480px;margin:40px auto;background:#fff;border-radius:16px;border:1px solid #e2ddd8;overflow:hidden}.header{background:#5A6993;padding:32px 40px;text-align:center}.header h1{color:#fff;margin:0;font-size:1.5rem}.body{padding:36px 40px}.otp-box{background:rgba(90,105,147,.06);border:2px dashed #5A6993;border-radius:12px;text-align:center;padding:22px;margin:24px 0}.code{font-size:2.6rem;font-weight:700;color:#5A6993;letter-spacing:.18em;font-family:monospace}.footer{background:#faf8f5;padding:20px 40px;text-align:center;font-size:.75rem;color:#9c9590}</style></head><body><div class="wrap"><div class="header"><h1>💖 HealHub</h1></div><div class="body"><p>Hi there 👋,</p><p>Your verification code (expires in 5 minutes):</p><div class="otp-box"><div class="code">${otp}</div></div><p>With care,<br/><strong>The HealHub Team 💚</strong></p></div><div class="footer">© ${new Date().getFullYear()} HealHub</div></div></body></html>`;
 
 async function sendOTPEmail(email, otp) {
-  const html = buildEmailHTML(otp); const subject = 'Your HealHub verification code';
-  try { await resend.emails.send({ from: 'HealHub <noreply@healhub.space>', to: email, subject, html }); return { success: true, method: 'resend' }; } catch (e) { console.warn('Resend failed:', e.message); }
-  try { await sendViaBrevo(email, subject, html); return { success: true, method: 'brevo' }; } catch (e) { console.warn('Brevo failed:', e.message); }
+  const html = buildEmailHTML(otp);
+  const subject = 'Your HealHub verification code';
+
+  // Primary: Resend
   try {
-    try { await admin.auth().getUserByEmail(email); } catch { await admin.auth().createUser({ email, emailVerified: false }); }
-    await admin.auth().generatePasswordResetLink(email, { url: `${process.env.FRONTEND_URL || 'http://localhost:3000'}/login?otp=${otp}`, handleCodeInApp: false });
-    return { success: true, method: 'firebase' };
-  } catch (e) { console.error('Firebase email failed:', e.message); }
+    await resend.emails.send({ from: 'HealHub <noreply@healhub.space>', to: email, subject, html });
+    logger.info('OTP sent via Resend', { email });
+    return { success: true, method: 'resend' };
+  } catch (e) {
+    logger.warn('Resend failed, falling back to Brevo SMTP', { err: e.message, email });
+  }
+
+  // Fallback: Brevo SMTP
+  try {
+    await brevoTransport.sendMail({
+      from: `"HealHub" <${process.env.BREVO_SMTP_USER}>`,
+      to: email,
+      subject,
+      html,
+    });
+    logger.info('OTP sent via Brevo SMTP fallback', { email });
+    return { success: true, method: 'brevo-smtp' };
+  } catch (e) {
+    logger.error('Brevo SMTP also failed for OTP', { err: e.message, email });
+  }
+
   return { success: false, method: 'none' };
 }
-
 app.post('/api/auth/send-otp', async (req, res) => {
   const { email } = req.body;
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ success: false, message: 'Invalid email.' });
