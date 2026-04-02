@@ -1082,21 +1082,11 @@ const brevoTransport = nodemailer.createTransport({
 
 const generateOTP    = () => Math.floor(100000 + Math.random() * 900000).toString();
 const buildEmailHTML = (otp) => `<!DOCTYPE html><html><head><style>body{margin:0;padding:0;background:#f5f3f0;font-family:Arial,sans-serif}.wrap{max-width:480px;margin:40px auto;background:#fff;border-radius:16px;border:1px solid #e2ddd8;overflow:hidden}.header{background:#5A6993;padding:32px 40px;text-align:center}.header h1{color:#fff;margin:0;font-size:1.5rem}.body{padding:36px 40px}.otp-box{background:rgba(90,105,147,.06);border:2px dashed #5A6993;border-radius:12px;text-align:center;padding:22px;margin:24px 0}.code{font-size:2.6rem;font-weight:700;color:#5A6993;letter-spacing:.18em;font-family:monospace}.footer{background:#faf8f5;padding:20px 40px;text-align:center;font-size:.75rem;color:#9c9590}</style></head><body><div class="wrap"><div class="header"><h1>💖 HealHub</h1></div><div class="body"><p>Hi there 👋,</p><p>Your verification code (expires in 5 minutes):</p><div class="otp-box"><div class="code">${otp}</div></div><p>With care,<br/><strong>The HealHub Team 💚</strong></p></div><div class="footer">© ${new Date().getFullYear()} HealHub</div></div></body></html>`;
-
 async function sendOTPEmail(email, otp) {
   const html = buildEmailHTML(otp);
   const subject = 'Your HealHub verification code';
 
-  // Primary: Resend
-  try {
-    await resend.emails.send({ from: 'HealHub <noreply@healhub.space>', to: email, subject, html });
-    logger.info('OTP sent via Resend', { email });
-    return { success: true, method: 'resend' };
-  } catch (e) {
-    logger.warn('Resend failed, falling back to Brevo SMTP', { err: e.message, email });
-  }
-
-  // Fallback: Brevo SMTP
+  // Primary: Brevo SMTP (reliable, no free tier limit issues)
   try {
     await brevoTransport.sendMail({
       from: `"HealHub" <${process.env.BREVO_SMTP_USER}>`,
@@ -1104,10 +1094,19 @@ async function sendOTPEmail(email, otp) {
       subject,
       html,
     });
-    logger.info('OTP sent via Brevo SMTP fallback', { email });
+    logger.info('OTP sent via Brevo SMTP', { email });
     return { success: true, method: 'brevo-smtp' };
   } catch (e) {
-    logger.error('Brevo SMTP also failed for OTP', { err: e.message, email });
+    logger.warn('Brevo SMTP failed, falling back to Resend', { err: e.message, email });
+  }
+
+  // Fallback: Resend
+  try {
+    await resend.emails.send({ from: 'HealHub <noreply@healhub.space>', to: email, subject, html });
+    logger.info('OTP sent via Resend', { email });
+    return { success: true, method: 'resend' };
+  } catch (e) {
+    logger.error('Resend also failed for OTP', { err: e.message, email });
   }
 
   return { success: false, method: 'none' };
