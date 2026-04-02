@@ -1089,7 +1089,7 @@ async function sendOTPEmail(email, otp) {
   // Primary: Brevo SMTP (reliable, no free tier limit issues)
   try {
     await brevoTransport.sendMail({
-      from: `"HealHub" <${process.env.BREVO_SMTP_USER}>`,
+      from: `"HealHub" <mjha22235@gmail.com>`,
       to: email,
       subject,
       html,
