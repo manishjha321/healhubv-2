@@ -11,12 +11,15 @@
  *   - Heartbeat pong response (keeps connection alive through proxies)
  *   - Cleans up on unmount (sends leave_room or cancel_queue automatically)
  *   - All server message types handled centrally
+ *   - broadenQueue: atomically cancel + re-queue with a new interest without
+ *     any intermediate state transitions (no "idle" flash)
  *
  * USAGE:
  *   const {
  *     status,           // 'connecting' | 'connected' | 'disconnected'
  *     joinQueue,        // (nickname, interest) → start matchmaking
  *     cancelQueue,      // () → leave queue
+ *     broadenQueue,     // (nickname, newInterest) → cancel + re-queue atomically
  *     sendMessage,      // (text) → send chat message
  *     sendTyping,       // (isTyping) → typing indicator
  *     leaveRoom,        // () → leave current chat
@@ -49,6 +52,29 @@ export function useChattrSocket(currentUser) {
   const queueStateRef   = useRef({ inQueue: false, interest: null });
   const typingTimerRef  = useRef(null);
 
+  /**
+   * ── Broadening ref ───────────────────────────────────────────────────────
+   *
+   * When broadenQueue() fires, it sends cancel_queue + join_queue in the
+   * same synchronous tick over the same WebSocket. The server processes
+   * them in order (WebSocket guarantees message ordering).
+   *
+   * Problem: the server responds with "queue_cancelled" for the cancel,
+   * which normally sets queueStatus → "idle" and flashes the user to the
+   * home screen. A racing "match_timeout" from the server's own 30s timer
+   * could also arrive and kick the user out.
+   *
+   * Solution: this ref acts as a one-shot flag. While true, the message
+   * handler suppresses the next "queue_cancelled" and any "match_timeout"
+   * that arrives before the new "queued" confirmation. The flag is consumed
+   * (set to false) on the first suppressed event OR when "queued" arrives,
+   * whichever comes first. This guarantees:
+   *   - queueStatus stays "queued" throughout — no intermediate "idle"
+   *   - No view flash in the component
+   *   - No race with server-side timeout
+   */
+  const isBroadeningRef = useRef(false);
+
   // ── Connect ──────────────────────────────────────────────────────────────
   const connect = useCallback(() => {
     if (!isMountedRef.current) return;
@@ -76,10 +102,18 @@ export function useChattrSocket(currentUser) {
       switch (msg.type) {
 
         case "queued":
+          // If we're broadening, the new "queued" confirmation means the
+          // re-queue succeeded. Consume the broadening flag.
+          if (isBroadeningRef.current) {
+            isBroadeningRef.current = false;
+          }
           setQueueStatus("queued");
           break;
 
         case "matched":
+          // If a match arrives during broadening, accept it — someone matched
+          // us on the old or new interest, either is fine.
+          isBroadeningRef.current = false;
           roomIdRef.current = msg.roomId;
           setMatchData({ roomId: msg.roomId, partnerNickname: msg.partnerNickname, interest: msg.interest });
           setQueueStatus("matched");
@@ -123,11 +157,26 @@ export function useChattrSocket(currentUser) {
           break;
 
         case "queue_cancelled":
+          // ── BROADENING GUARD ──
+          // If we're in the middle of a broaden cycle, the server is
+          // confirming the cancel half. Suppress the idle transition —
+          // the join_queue we already sent will produce a new "queued".
+          if (isBroadeningRef.current) {
+            // Don't consume the flag yet — wait for the "queued" confirmation
+            break;
+          }
           setQueueStatus("idle");
           queueStateRef.current = { inQueue: false, interest: null };
           break;
 
         case "match_timeout":
+          // ── BROADENING GUARD ──
+          // If the server's own timeout fires right as we broaden, suppress
+          // it. The re-queue join_queue we already sent will start a fresh
+          // server-side timeout.
+          if (isBroadeningRef.current) {
+            break;
+          }
           setQueueStatus("timeout");
           setError("No match found. Try a different topic or try again.");
           queueStateRef.current = { inQueue: false, interest: null };
@@ -236,6 +285,42 @@ export function useChattrSocket(currentUser) {
     setQueueStatus("idle");
   }, [sendRaw]);
 
+  /**
+   * broadenQueue — atomically cancel the current queue entry and re-join
+   * with a new interest, without any intermediate "idle" state transition.
+   *
+   * Both messages are sent in the same synchronous tick over the same
+   * WebSocket connection. WebSocket guarantees ordering, so the server
+   * will always process cancel_queue before join_queue.
+   *
+   * The isBroadeningRef flag tells the message handler to suppress the
+   * "queue_cancelled" and any racing "match_timeout" from the server,
+   * preventing the component from flashing back to the home screen.
+   *
+   * @param {string} nickname  — user's current nickname
+   * @param {string} newInterest — the broadened interest (e.g. "Any")
+   */
+  const broadenQueue = useCallback((nickname, newInterest) => {
+    if (!currentUser?.uid) return;
+
+    // Set the flag BEFORE sending, so the message handler is ready
+    isBroadeningRef.current = true;
+
+    // 1. Cancel the current queue entry
+    sendRaw({ type: "cancel_queue" });
+
+    // 2. Immediately re-join with the new interest — same tick, same socket
+    queueStateRef.current = { inQueue: true, interest: newInterest };
+    sendRaw({
+      type:     "join_queue",
+      nickname: nickname.trim(),
+      interest: newInterest,
+      userId:   currentUser.uid,
+    });
+
+    // queueStatus stays "queued" throughout — no setter call here
+  }, [currentUser, sendRaw]);
+
   const sendMessage = useCallback((text) => {
     if (!roomIdRef.current) return;
     if (!text.trim()) return;
@@ -299,6 +384,7 @@ export function useChattrSocket(currentUser) {
     error,
     joinQueue,
     cancelQueue,
+    broadenQueue,
     sendMessage,
     sendTyping,
     sendReaction,

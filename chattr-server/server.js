@@ -10,6 +10,14 @@
  *   - Matchmaking queue: in-memory Map per interest (no Redis needed until 230K+ DAU)
  *   - onDisconnect: fires immediately, notifies partner, cleans ghost rooms
  *
+ * v2 — AUTO-BROADEN MATCHING:
+ *   After 30s of interest-specific search, the frontend re-queues with interest
+ *   "Any". The server's tryMatch now performs cross-queue matching:
+ *     - interest "Any" → search ALL queues for the first available partner
+ *     - specific interest → search that queue first, then the "Any" queue
+ *   The room's interest is set to whichever specific interest was involved
+ *   (so the chat header shows "Anxiety" not "Any").
+ *
  * BUGS FIXED vs Firebase approach:
  *   ✅ Ghost rooms — onDisconnect fires server-side instantly (not browser-dependent)
  *   ✅ Race condition in matching — atomic in-memory lock, no two users create same room
@@ -18,6 +26,7 @@
  *   ✅ No onDisconnect handler — server detects socket close immediately
  *   ✅ Messages load forever — never stored, nothing to load
  *   ✅ Firebase connection limit — zero Firebase connections for chat
+ *   ✅ Timeout race condition — timeout callback checks current state before acting
  *
  * SCALE PATH (zero code changes):
  *   10K  DAU → 1 Fly.io VM  (free) — in-memory queue
@@ -39,9 +48,16 @@ import { randomUUID } from "crypto";
 
 const PORT          = process.env.PORT || 8080;
 const PING_INTERVAL = 25_000;  // 25s heartbeat to keep connections alive
-const MATCH_TIMEOUT = 30_000;  // 30s waiting before timeout
+const MATCH_TIMEOUT = 45_000;  // 45s safety net (frontend broadens at 25s, so this only fires if broadening fails)
 const MAX_MSG_LEN   = 2_000;   // 2KB max message length
 const MAX_MSGS_PER_SEC = 5;    // rate limit: 5 messages/second per user
+
+/**
+ * The wildcard interest string. When a user joins with this interest,
+ * tryMatch searches ALL queues. When a user joins with a specific interest,
+ * tryMatch also checks the wildcard queue as a fallback.
+ */
+const WILDCARD_INTEREST = "Any";
 
 // ─── IN-MEMORY STATE ─────────────────────────────────────────────────────────
 
@@ -82,31 +98,48 @@ function sendError(socket, message) {
 }
 
 /**
- * Atomic match attempt — called each time a new user joins a queue.
- * Returns true if match was made, false if user is waiting.
+ * Resolve which interest to display in the chat header.
  *
- * ATOMIC: JavaScript is single-threaded. No two users can match each other
- * simultaneously. No race condition possible unlike Firebase's multi-client approach.
+ * Priority:
+ *   1. If one side is specific, use that (the specific user cares about topic)
+ *   2. If both are specific (shouldn't happen in normal flow), use newUser's
+ *   3. If both are "Any", use "Open Chat" as a neutral label
  */
-function tryMatch(interest, newUserId) {
-  const queue = queues.get(interest);
-  if (!queue || queue.size < 2) return false;
+function resolveRoomInterest(newUserInterest, partnerQueueKey) {
+  if (newUserInterest !== WILDCARD_INTEREST) return newUserInterest;
+  if (partnerQueueKey !== WILDCARD_INTEREST) return partnerQueueKey;
+  return "Open Chat";
+}
 
-  // Find a partner — first waiting user that isn't the new user
-  let partner = null;
-  for (const [uid, waiting] of queue) {
-    if (uid !== newUserId) { partner = waiting; break; }
-  }
-  if (!partner) return false;
-
-  const newUser = queue.get(newUserId);
-  if (!newUser) return false;
-
-  // Remove both from queue atomically
-  queue.delete(partner.userId);
-  queue.delete(newUserId);
-  clearTimeout(partner.timeoutHandle);
+/**
+ * Create a room from two matched users and notify both.
+ *
+ * Extracted from tryMatch so the cross-queue logic doesn't duplicate this code.
+ *
+ * @param {Object}  newUser       — { userId, nickname, socket, timeoutHandle }
+ * @param {string}  newUserQueue  — queue key the new user was in
+ * @param {Object}  partner       — { userId, nickname, socket, timeoutHandle }
+ * @param {string}  partnerQueue  — queue key the partner was in
+ */
+function createMatch(newUser, newUserQueueKey, partner, partnerQueueKey) {
+  // Clear both timeouts
   clearTimeout(newUser.timeoutHandle);
+  clearTimeout(partner.timeoutHandle);
+
+  // Remove both from their respective queues
+  const nq = queues.get(newUserQueueKey);
+  if (nq) {
+    nq.delete(newUser.userId);
+    if (nq.size === 0) queues.delete(newUserQueueKey);
+  }
+  const pq = queues.get(partnerQueueKey);
+  if (pq) {
+    pq.delete(partner.userId);
+    if (pq.size === 0) queues.delete(partnerQueueKey);
+  }
+
+  // Determine the display interest for the room
+  const interest = resolveRoomInterest(newUserQueueKey, partnerQueueKey);
 
   // Create room
   const roomId = randomUUID();
@@ -124,19 +157,70 @@ function tryMatch(interest, newUserId) {
   socketMap.set(partner.socket, { userId: partner.userId, roomId, interest, inQueue: false });
 
   // Notify both — tell each user their partner's nickname
-  send(newUser.socket, "matched", {
-    roomId,
-    partnerNickname: partner.nickname,
-    interest,
-  });
-  send(partner.socket, "matched", {
-    roomId,
-    partnerNickname: newUser.nickname,
-    interest,
-  });
+  send(newUser.socket, "matched", { roomId, partnerNickname: partner.nickname, interest });
+  send(partner.socket, "matched", { roomId, partnerNickname: newUser.nickname, interest });
 
   console.log(`✅ Matched: ${newUser.nickname} ↔ ${partner.nickname} | Room: ${roomId} | Interest: ${interest}`);
-  return true;
+}
+
+/**
+ * Atomic match attempt — called each time a new user joins a queue.
+ * Returns true if match was made, false if user is waiting.
+ *
+ * CROSS-QUEUE MATCHING (v2):
+ *
+ *   When interest is a specific topic (e.g. "Anxiety"):
+ *     1. Search the specific queue first (same-interest match, best UX)
+ *     2. If no match, search the "Any" queue (broadened users waiting)
+ *
+ *   When interest is "Any" (broadened search):
+ *     1. Search ALL queues for the first available partner
+ *     2. This means a broadened user can match with anyone — specific or "Any"
+ *
+ * ATOMIC: JavaScript is single-threaded. No two users can match each other
+ * simultaneously. No race condition possible unlike Firebase's multi-client approach.
+ */
+function tryMatch(interest, newUserId) {
+  // Get the new user's entry from their queue
+  const newUserQueue = queues.get(interest);
+  const newUser = newUserQueue?.get(newUserId);
+  if (!newUser) return false;
+
+  // Build ordered list of queues to search for a partner
+  let searchOrder;
+
+  if (interest === WILDCARD_INTEREST) {
+    // "Any" user → search ALL queues (specific queues first, "Any" last)
+    // This prioritizes matching broadened users with specific-interest users
+    // so the chat gets a meaningful topic label.
+    searchOrder = [];
+    for (const key of queues.keys()) {
+      if (key !== WILDCARD_INTEREST) searchOrder.push(key);
+    }
+    searchOrder.push(WILDCARD_INTEREST); // "Any" queue last
+  } else {
+    // Specific interest → try same-interest first, then "Any" fallback
+    searchOrder = [interest];
+    if (queues.has(WILDCARD_INTEREST)) {
+      searchOrder.push(WILDCARD_INTEREST);
+    }
+  }
+
+  // Search each candidate queue for the first available partner
+  for (const queueKey of searchOrder) {
+    const queue = queues.get(queueKey);
+    if (!queue) continue;
+
+    for (const [uid, waiting] of queue) {
+      if (uid === newUserId) continue; // don't match with self
+
+      // Found a partner — create the room
+      createMatch(newUser, interest, waiting, queueKey);
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -280,8 +364,30 @@ wss.on("connection", (socket, req) => {
         if (!queues.has(interest)) queues.set(interest, new Map());
         const queue = queues.get(interest);
 
-        // Match timeout — remove from queue if no match in 30s
+        /**
+         * Match timeout — remove from queue if no match within MATCH_TIMEOUT.
+         *
+         * RACE CONDITION FIX (v2):
+         * The callback checks the CURRENT socket state before acting.
+         * If the user was already cancelled and re-queued (broadening),
+         * currentState.interest will differ from the captured `interest`.
+         * In that case the timeout is stale and must be ignored — the new
+         * queue entry has its own fresh timeout.
+         *
+         * Without this check, a stale timeout callback could overwrite
+         * the new queue entry's socketMap state with inQueue:false,
+         * creating a ghost queue entry.
+         */
         const timeoutHandle = setTimeout(() => {
+          const currentState = socketMap.get(socket);
+          // Only act if user is still in THIS specific queue
+          if (
+            !currentState ||
+            !currentState.inQueue ||
+            currentState.interest !== interest
+          ) {
+            return; // stale timeout — user already moved to a different queue
+          }
           removeFromQueue(interest, userId, socket, "timeout");
           socketMap.set(socket, { userId, roomId: null, interest: null, inQueue: false });
         }, MATCH_TIMEOUT);

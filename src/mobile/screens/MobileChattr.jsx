@@ -1,39 +1,39 @@
 /**
- * MobileChattr.jsx — Production v3 (Shell-Compatible, Bug-Free)
+ * MobileChattr.jsx — Production v4 (Auto-Broaden Matching)
  *
- * ── BUG FIXES ────────────────────────────────────────────────────────────────
+ * ── CHANGE LOG from v3 ──────────────────────────────────────────────────────
  *
- * FIX 1 · TEXTAREA DISAPPEARING AFTER FIRST MESSAGE
- *   v1 cause: flex layout — mc2-msgs had no min-height:0, overflowed, pushed
- *             mc2-bottom out of view behind overflow:hidden clip.
- *   v2 partial: CSS grid was correct in isolation but when embedded inside
- *               MobileShell → ConnectScreen → .hh-connect-content (flex:1,
- *               overflow-y:auto, NO defined pixel height), the grid's 1fr row
- *               has no computable parent height and collapses.
- *   v3 fix: when view === "chat", mc2-root gains class mc2-root--chat which
- *           sets position:fixed; inset:0; z-index:200; height:100dvh.
- *           This completely escapes the shell's flex/scroll hierarchy and
- *           gives the CSS grid a guaranteed 100dvh parent — the textarea
- *           (mc2-bottom, grid row 3: auto) is always allocated its height.
+ * NEW · AUTO-BROADEN MATCHING
+ *   Problem: Users searching for a niche interest (e.g. "Parenting") may never
+ *            find a match because no one else is queued for that topic.
+ *   Solution: After 30 seconds of interest-specific searching, the queue
+ *             automatically broadens to match with ANY available user.
  *
- * FIX 2 · BLUE RECTANGLE ON HOME PAGE
- *   Cause: mc2-home-title used background-clip:text with a CSS-variable-based
- *          gradient in an inline style. When -webkit-text-fill-color:transparent
- *          applies but -webkit-background-clip:text fails in certain WebViews
- *          or PWA shells, the gradient background renders as a full colored
- *          rectangle with invisible text.
- *   Fix:   Title now uses color:var(--mc2-primary) — no background-clip needed.
- *          Mood colour is still applied; the effect is intentional and bug-free.
+ *   Implementation:
+ *     - Hook level: new `broadenQueue(nickname, newInterest)` function sends
+ *       cancel_queue + join_queue atomically in the same tick over the same
+ *       WebSocket. A `isBroadeningRef` flag suppresses the intermediate
+ *       "queue_cancelled" and any racing "match_timeout" from the server,
+ *       so queueStatus never transitions to "idle" — no view flash.
+ *     - Component level: a `broadened` state drives UI changes in QueuedView
+ *       (icon, title, subtitle, timer text). A `useEffect` at elapsed === 30
+ *       calls `broadenQueue` and resets the elapsed timer.
+ *     - nicknameRef keeps the nickname accessible to the broaden effect
+ *       without adding `nickname` to the dependency array (which would
+ *       re-create the effect on every keystroke).
  *
- * FIX 3 · FOCUS OUTLINES / BLUE BORDERS ON TAP
- *   Fix:   outline:none + -webkit-tap-highlight-color:transparent on every
- *          interactive element that was missing it.
+ *   Edge cases handled:
+ *     - Server "queue_cancelled" during broaden → suppressed by hook
+ *     - Server "match_timeout" racing with broaden → suppressed by hook
+ *     - Match arrives during broaden → accepted (flag consumed)
+ *     - User cancels during broadened search → works normally
+ *     - WebSocket disconnects during broaden → reconnect logic unchanged
  *
- * All logic from v2 is preserved exactly:
- *   useChattrSocket wiring, Promise modal (once/hour), joinQueue/cancelQueue,
- *   queueStatus sync, bad-word filter, typing debounce, emoji reactions,
- *   report modal, leave confirm, custom interest pill, starter suggestions,
- *   mood-adaptive ambient mesh, haptics, safe-area insets, PWA polish.
+ * All v3 bug fixes preserved (FIX 1–3).
+ * All v2 logic preserved: useChattrSocket wiring, Promise modal, joinQueue/
+ * cancelQueue, queueStatus sync, bad-word filter, typing debounce, emoji
+ * reactions, report modal, leave confirm, custom interest pill, starter
+ * suggestions, mood-adaptive ambient mesh, haptics, safe-area insets.
  */
 
 import React, {
@@ -43,6 +43,9 @@ import { auth } from "../../firebase";
 import { useChattrSocket } from "../../hooks/useChattrSocket";
 
 // ─── CONSTANTS ────────────────────────────────────────────────────────────────
+
+/** How many seconds to search by specific interest before broadening */
+const BROADEN_AFTER_SECONDS = 25;
 
 const INTERESTS = [
   { value: "Anxiety",         emoji: "🌀" },
@@ -179,28 +182,6 @@ function haptic(type = "light") {
 }
 
 // ─── STYLES ───────────────────────────────────────────────────────────────────
-//
-// KEY CHANGES vs v2:
-//
-//  1. .mc2-root — removed height:100dvh (breaks shell embedding where parent
-//     has no computed height). Now a simple flex column; height is unrestricted.
-//
-//  2. .mc2-root--chat — NEW class applied when view === "chat".
-//     position:fixed; inset:0; z-index:200; height:100dvh.
-//     Escapes the shell layout stack entirely. The CSS grid in .mc2-chat now
-//     has a guaranteed 100dvh parent, making 1fr fully computable. The bottom
-//     row (textarea) is always allocated its natural height. Full-screen chat
-//     also improves UX — users get immersive chat without shell chrome.
-//
-//  3. .mc2-home-title — removed background-clip:text gradient approach.
-//     Replaced with color:var(--mc2-primary) for reliable cross-browser
-//     rendering. Eliminates the "blue rectangle" caused by the gradient
-//     background rendering visibly when -webkit-background-clip:text fails.
-//
-//  4. .mc2-queued — replaced flex:1 (requires parent height) with
-//     min-height:80svh so content centers without needing a parent height.
-//
-//  5. outline:none added to all interactive elements that were missing it.
 
 const BASE_CSS = `
   /* ── ROOT ── */
@@ -215,20 +196,12 @@ const BASE_CSS = `
     -webkit-tap-highlight-color: transparent;
   }
 
-  /*
-   * FIX 1: Chat overlay mode
-   * When view === "chat", this class is added. The component escapes
-   * the shell's height-constrained flex/scroll hierarchy and becomes a
-   * full-screen fixed overlay with a definite 100dvh height.
-   * This gives the CSS grid in .mc2-chat a computable parent height,
-   * so 1fr resolves correctly and the input bar (auto row) is never clipped.
-   */
   .mc2-root--chat {
     position: fixed;
     inset: 0;
     z-index: 200;
-    height: 100vh;        /* safe fallback */
-    height: 100dvh;       /* preferred: adjusts with soft keyboard */
+    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
   }
 
@@ -258,13 +231,6 @@ const BASE_CSS = `
     padding: max(env(safe-area-inset-top, 20px), 20px) 22px calc(env(safe-area-inset-bottom, 0px) + 32px);
   }
 
-  /*
-   * FIX 2: Title uses plain color instead of background-clip:text gradient.
-   * When embedded in a WebView/PWA shell, background-clip:text with a CSS-var
-   * gradient in an inline style can fail silently — the gradient renders as a
-   * full colored box with invisible (transparent) text.
-   * color:var(--mc2-primary) is always reliable and still adapts to mood.
-   */
   .mc2-home-title {
     font-family: var(--font-display, 'Fraunces', Georgia, serif);
     font-size: 3rem;
@@ -445,11 +411,6 @@ const BASE_CSS = `
   }
 
   /* ── QUEUED ── */
-  /*
-   * FIX: replaced flex:1 with min-height:80svh.
-   * flex:1 has no effect when the parent has no computed height (shell context).
-   * min-height:80svh ensures content is centred without needing a parent height.
-   */
   .mc2-queued {
     position: relative; z-index: 1;
     display: flex; flex-direction: column;
@@ -491,6 +452,7 @@ const BASE_CSS = `
   }
   .mc2-queued-sub {
     font-size: 0.9rem; color: var(--muted, #9C8474); text-align: center; margin: 0 0 20px;
+    line-height: 1.5;
   }
   .mc2-timer-wrap { width: 100%; max-width: 260px; margin-bottom: 32px; }
   .mc2-timer-track {
@@ -504,6 +466,22 @@ const BASE_CSS = `
   .mc2-timer-text {
     font-size: 0.72rem; color: var(--muted, #9C8474); font-weight: 600; text-align: center; display: block;
   }
+
+  /* Broadened badge — shown when search expands to all topics */
+  .mc2-broadened-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 16px;
+    margin-bottom: 16px;
+    background: rgba(var(--mc2-mesh, 90,105,147), 0.1);
+    color: var(--mc2-primary, #5A6993);
+    border-radius: 99px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    animation: mc2FadeIn 0.4s ease;
+  }
+
   .mc2-cancel-btn {
     padding: 14px 32px; background: none; color: var(--muted, #9C8474);
     border: 2px solid var(--sand-light, #EBE7DF); border-radius: 99px;
@@ -513,17 +491,7 @@ const BASE_CSS = `
   }
   .mc2-cancel-btn:active { transform: scale(0.95); }
 
-  /* ── CHAT ──────────────────────────────────────────────────────────────────
-   *
-   * The CSS grid layout from v2 is preserved exactly.
-   * It now works correctly because .mc2-root--chat (applied when view="chat")
-   * gives mc2-root a definite height (100dvh), making 1fr computable.
-   *
-   * grid-template-rows: auto 1fr auto
-   *   row 1 (header): natural height — never clipped
-   *   row 2 (messages): remaining space — scrolls internally
-   *   row 3 (input bar): natural height — never clipped
-   */
+  /* ── CHAT ── */
   .mc2-chat {
     position: relative;
     z-index: 1;
@@ -609,7 +577,7 @@ const BASE_CSS = `
   }
   .mc2-leave-btn:active { transform: scale(0.92); }
 
-  /* Messages scroll — grid row 2, min-height:0 is mandatory for grid 1fr */
+  /* Messages scroll — grid row 2 */
   .mc2-msgs {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
@@ -618,7 +586,7 @@ const BASE_CSS = `
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-height: 0; /* CRITICAL: lets this grid item shrink below content size */
+    min-height: 0;
   }
 
   .mc2-system-msg {
@@ -736,10 +704,7 @@ const BASE_CSS = `
     animation: mc2FadeIn 0.2s ease;
   }
 
-  /* ── BOTTOM — grid row 3 ────────────────────────────────────────────────────
-   * Always receives its natural height from the grid (auto row).
-   * Never clipped. No position tricks or height variables needed.
-   */
+  /* ── BOTTOM — grid row 3 ── */
   .mc2-bottom {
     position: relative;
     z-index: 20;
@@ -911,7 +876,8 @@ export default function MobileChattr() {
   const {
     status, queueStatus, matchData, messages,
     partnerTyping, error,
-    joinQueue, cancelQueue, sendMessage, sendTyping, sendReaction, leaveRoom, resetError,
+    joinQueue, cancelQueue, broadenQueue,
+    sendMessage, sendTyping, sendReaction, leaveRoom, resetError,
   } = useChattrSocket(currentUser);
 
   const [nickname,         setNickname]         = useState("");
@@ -922,8 +888,17 @@ export default function MobileChattr() {
   const [elapsed,          setElapsed]          = useState(0);
   const [isEditingCustom,  setIsEditingCustom]  = useState(false);
   const [customTopic,      setCustomTopic]      = useState("");
+  const [broadened,        setBroadened]        = useState(false);
 
-  const elapsedRef = useRef(null);
+  const elapsedRef  = useRef(null);
+  /**
+   * nicknameRef keeps the current nickname accessible to the broaden
+   * effect without putting `nickname` in its dependency array (which
+   * would re-create the effect on every keystroke while the user is
+   * still on the home screen).
+   */
+  const nicknameRef = useRef(nickname);
+  useEffect(() => { nicknameRef.current = nickname; }, [nickname]);
 
   // View sync — identical to Chattr.jsx (keyed on queueStatus === "matched")
   useEffect(() => {
@@ -936,7 +911,8 @@ export default function MobileChattr() {
       }
     } else if (queueStatus === "queued") {
       setView("queued");
-      setElapsed(0);
+      // Don't reset elapsed here — the broaden effect manages elapsed resets.
+      // On fresh queue join, elapsed is already 0 from handleStart.
     } else if (queueStatus === "idle" || queueStatus === "timeout") {
       setView("home");
     }
@@ -948,9 +924,40 @@ export default function MobileChattr() {
       elapsedRef.current = setInterval(() => setElapsed(e => e + 1), 1000);
     } else {
       clearInterval(elapsedRef.current);
+      // Reset broadened state when leaving the queue (matched, cancelled, timeout)
+      setBroadened(false);
     }
     return () => clearInterval(elapsedRef.current);
   }, [view]);
+
+  /**
+   * ── AUTO-BROADEN EFFECT ─────────────────────────────────────────────────
+   *
+   * After BROADEN_AFTER_SECONDS (30s) of searching by specific interest,
+   * atomically cancel + re-queue with interest "Any" via broadenQueue().
+   *
+   * Why this is safe:
+   *   1. broadenQueue() sets isBroadeningRef = true in the hook BEFORE
+   *      sending any messages, so the message handler is already guarded.
+   *   2. cancel_queue + join_queue are sent in the same synchronous tick
+   *      over the same WebSocket — server processes them in order.
+   *   3. The hook suppresses "queue_cancelled" and any racing "match_timeout"
+   *      while isBroadeningRef is true, so queueStatus never touches "idle".
+   *   4. The new "queued" confirmation from the server consumes the flag.
+   *
+   * The elapsed timer resets to 0 so the progress bar restarts for the
+   * broadened search phase. broadened=true changes the QueuedView UI.
+   *
+   * Guard: only fires once — !broadened prevents re-triggering if elapsed
+   * passes 30 again after reset.
+   */
+  useEffect(() => {
+    if (view === "queued" && elapsed >= BROADEN_AFTER_SECONDS && !broadened) {
+      broadenQueue(nicknameRef.current, "Any");
+      setBroadened(true);
+      setElapsed(0);
+    }
+  }, [elapsed, view, broadened, broadenQueue]);
 
   const handlePromiseAccept = () => {
     markPromiseSeen();
@@ -961,6 +968,8 @@ export default function MobileChattr() {
   const handleStart = () => {
     if (!nickname.trim() || !selectedInterest) return;
     haptic("heavy");
+    setElapsed(0);
+    setBroadened(false);
     joinQueue(nickname.trim(), selectedInterest);
   };
 
@@ -973,6 +982,7 @@ export default function MobileChattr() {
   const handleCancel = () => {
     haptic();
     cancelQueue();
+    setBroadened(false);
     setView("home");
   };
 
@@ -994,12 +1004,6 @@ export default function MobileChattr() {
   `;
 
   return (
-    /*
-     * mc2-root--chat is added when view === "chat".
-     * In chat mode the root becomes position:fixed; inset:0; height:100dvh —
-     * this escapes the shell's flex/scroll hierarchy so the CSS grid inside
-     * mc2-chat has a computable parent height and the textarea is never clipped.
-     */
     <div
       className={`mc2-root${view === "chat" ? " mc2-root--chat" : ""}`}
       style={cssVars}
@@ -1044,6 +1048,7 @@ export default function MobileChattr() {
           elapsed={elapsed}
           onCancel={handleCancel}
           mood={mood}
+          broadened={broadened}
         />
       )}
 
@@ -1115,12 +1120,6 @@ function HomeView({
 
   return (
     <div className="mc2-home">
-      {/*
-       * FIX 2: Title now uses color:var(--mc2-primary) via CSS instead of
-       * background-clip:text gradient. This eliminates the "blue rectangle"
-       * that appeared when -webkit-background-clip:text failed in the PWA
-       * WebView while -webkit-text-fill-color:transparent still applied.
-       */}
       <h1 className="mc2-home-title">Chattr</h1>
       <p className="mc2-home-sub">
         Talk anonymously with someone who gets it.<br />
@@ -1220,8 +1219,21 @@ function HomeView({
 
 // ─── QUEUED VIEW ──────────────────────────────────────────────────────────────
 
-function QueuedView({ interest, elapsed, onCancel }) {
+function QueuedView({ interest, elapsed, onCancel, broadened }) {
   const meta = INTERESTS.find(i => i.value === interest) || { emoji: "💬", value: interest };
+
+  /**
+   * Timer semantics:
+   *   Phase 1 (broadened=false): 0→30s, searching by specific interest.
+   *     Progress bar fills over 30s. Label says "broadens at 30s".
+   *   Phase 2 (broadened=true): elapsed resets to 0, searching all topics.
+   *     Progress bar shows a pulsing/indeterminate style (no fixed end).
+   *     Label says "searching all topics".
+   */
+  const timerMax    = broadened ? 60 : BROADEN_AFTER_SECONDS;
+  const timerPct    = broadened
+    ? Math.min((elapsed / timerMax) * 100, 100)
+    : Math.min((elapsed / BROADEN_AFTER_SECONDS) * 100, 100);
 
   return (
     <div className="mc2-queued">
@@ -1229,22 +1241,44 @@ function QueuedView({ interest, elapsed, onCancel }) {
         <div className="mc2-radar-ring" />
         <div className="mc2-radar-ring" />
         <div className="mc2-radar-ring" />
-        <div className="mc2-radar-icon">{meta.emoji}</div>
+        <div className="mc2-radar-icon">{broadened ? "🌐" : meta.emoji}</div>
       </div>
 
-      <h2 className="mc2-queued-title">Looking for a match</h2>
+      <h2 className="mc2-queued-title">
+        {broadened ? "Expanding search" : "Looking for a match"}
+      </h2>
+
       <p className="mc2-queued-sub">
-        Finding someone interested in <strong>{meta.value}</strong>
+        {broadened ? (
+          <>
+            No one available for <strong>{meta.value}</strong> right now
+            <br />
+            Connecting you with <strong>anyone online</strong>
+          </>
+        ) : (
+          <>Finding someone interested in <strong>{meta.value}</strong></>
+        )}
       </p>
+
+      {broadened && (
+        <div className="mc2-broadened-badge">
+          <span>🔄</span>
+          <span>Search broadened automatically</span>
+        </div>
+      )}
 
       <div className="mc2-timer-wrap">
         <div className="mc2-timer-track">
           <div
             className="mc2-timer-fill"
-            style={{ width: `${Math.min((elapsed / 30) * 100, 100)}%` }}
+            style={{ width: `${timerPct}%` }}
           />
         </div>
-        <span className="mc2-timer-text">{elapsed}s · times out at 30s</span>
+        <span className="mc2-timer-text">
+          {broadened
+            ? `${elapsed}s · searching all topics`
+            : `${elapsed}s · broadens at ${BROADEN_AFTER_SECONDS}s`}
+        </span>
       </div>
 
       <button className="mc2-cancel-btn" onClick={onCancel}>Cancel</button>
@@ -1253,10 +1287,6 @@ function QueuedView({ interest, elapsed, onCancel }) {
 }
 
 // ─── CHAT VIEW ────────────────────────────────────────────────────────────────
-//
-// The height problem is solved upstream: mc2-root--chat gives the grid
-// a definite 100dvh parent. No ResizeObserver, no dynamic CSS variables,
-// no bottomRef measuring. The grid allocates rows deterministically.
 
 function ChatView({
   matchData, messages, partnerTyping,
@@ -1389,7 +1419,7 @@ function ChatView({
   return (
     <div className="mc2-chat">
 
-      {/* Grid row 1: header — always auto height, never clipped */}
+      {/* Grid row 1: header */}
       <div className="mc2-chat-hdr">
         <div className="mc2-hdr-left">
           <div className="mc2-hdr-avatar">{meta.emoji}</div>
@@ -1436,7 +1466,7 @@ function ChatView({
         </div>
       </div>
 
-      {/* Grid row 2: messages — 1fr of remaining space, scrolls internally */}
+      {/* Grid row 2: messages */}
       <div className="mc2-msgs">
         <div className="mc2-system-msg">
           <span>💙 Connected with <strong>{matchData.partnerNickname}</strong></span>
@@ -1494,7 +1524,7 @@ function ChatView({
         <div ref={messagesEndRef} style={{ height: 1 }} />
       </div>
 
-      {/* Grid row 3: input bar — auto height, always visible, never clipped */}
+      {/* Grid row 3: input bar */}
       {!partnerLeft && (
         <div className="mc2-bottom">
           {showSuggestions && (
