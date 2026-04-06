@@ -135,7 +135,9 @@ function App() {
     <Router>
       <Routes>
         {/* ── Public Routes (UNCHANGED) ──────────────────── */}
-        <Route path="/"            element={<Login />} />
+        <Route path="/" element={
+  user ? <Navigate to={hasProfile ? "/dashboard" : "/welcome"} replace /> : <Login />
+} />
         <Route path="/about"       element={<AboutUs />} />
         <Route path="/chatspace"   element={<ChatSpace />} />
         <Route path="/appointment" element={<AppointmentForm />} />
