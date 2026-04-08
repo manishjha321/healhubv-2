@@ -2212,7 +2212,7 @@ function useMyVotes(storyIds) {
 ══════════════════════════════════════════════ */
 function ShareSheet({ story, onClose }) {
   const [copied, setCopied] = useState(false);
-  const shareUrl = `https://heal-hub-healing-tfa4.vercel.app/feed`;
+  const shareUrl = `https://healhub.space`;
   const shareText = `"${story.title}" — a story on HealHub\n${shareUrl}`;
 
   return createPortal(
